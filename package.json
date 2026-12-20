@@ -1,0 +1,26 @@
+{
+  "name": "sneaker-platform",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n admin,storefront \"npm run dev --workspace=@sneaker-platform/admin\" \"npm run dev --workspace=@sneaker-platform/storefront\"",
+    "build": "npm run build --workspace=@sneaker-platform/admin && npm run build --workspace=@sneaker-platform/storefront",
+    "lint": "npm run lint --workspace=@sneaker-platform/admin && npm run lint --workspace=@sneaker-platform/storefront",
+    "typecheck": "npm run typecheck --workspace=@sneaker-platform/admin && npm run typecheck --workspace=@sneaker-platform/storefront",
+    "test": "npm run test --workspace=@sneaker-platform/admin --if-present && npm run test --workspace=@sneaker-platform/storefront --if-present",
+    "format": "prettier --write .",
+    "check-format": "prettier --check ."
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "prettier": "^3.7.4"
+  },
+  "packageManager": "npm@10.9.4",
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}
