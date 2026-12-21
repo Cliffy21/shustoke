@@ -1,3 +1,4 @@
+
 {
   "name": "@sneaker-platform/storefront",
   "version": "0.1.0",
@@ -18,7 +19,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.5.0",
+    "eslint-config-next": "^15.0.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
