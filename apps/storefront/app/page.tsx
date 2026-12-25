@@ -1,33 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { CatalogProduct } from "@sneaker-platform/types";
 
-const sneakers = [
-  {
-    name: "Cloudrunner 02",
-    category: "Everyday runner",
-    price: "$148",
-    color: "runner",
-    badge: "Bestseller",
-    mark: "02",
-  },
-  {
-    name: "Studio High",
-    category: "Reimagined classic",
-    price: "$172",
-    color: "studio",
-    badge: "Just landed",
-    mark: "SH",
-  },
-  {
-    name: "Terrain One",
-    category: "All-day comfort",
-    price: "$156",
-    color: "terrain",
-    badge: "Limited run",
-    mark: "T1",
-  },
-];
+const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+
+function formatPrice(priceCents: number): string {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(priceCents / 100);
+}
 
 function ArrowIcon() {
   return (
@@ -57,6 +37,8 @@ function SneakerArtwork({ color, mark }: { color: string; mark: string }) {
 }
 
 export default function StorefrontHome() {
+  const [sneakers, setSneakers] = useState<CatalogProduct[]>([]);
+  const [catalogStatus, setCatalogStatus] = useState<"loading" | "ready" | "error">("loading");
   const [bag, setBag] = useState<Record<string, number>>({});
   const [bagReady, setBagReady] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -67,15 +49,33 @@ export default function StorefrontHome() {
   const [recentlyAdded, setRecentlyAdded] = useState<string | null>(null);
   const filteredSneakers = useMemo(
     () => sneakers.filter((sneaker) => `${sneaker.name} ${sneaker.category}`.toLowerCase().includes(query.toLowerCase())),
-    [query],
+    [query, sneakers],
   );
   const bagCount = Object.values(bag).reduce((total, count) => total + count, 0);
-  const bagSubtotal = sneakers.reduce((total, sneaker) => total + Number(sneaker.price.slice(1)) * (bag[sneaker.name] ?? 0), 0);
-  const addToBag = (name: string) => {
-    setBag((items) => ({ ...items, [name]: (items[name] ?? 0) + 1 }));
+  const bagSubtotal = sneakers.reduce((total, sneaker) => total + (sneaker.priceCents / 100) * (bag[sneaker.id] ?? 0), 0);
+  const addToBag = (product: CatalogProduct) => {
+    if (!product.inStock) return;
+    setBag((items) => ({ ...items, [product.id]: Math.min((items[product.id] ?? 0) + 1, 99) }));
     setCheckoutStep("bag");
-    setRecentlyAdded(name);
+    setRecentlyAdded(product.id);
   };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(`${apiUrl}/products`, { signal: controller.signal, cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error("The product catalog could not be loaded.");
+        return response.json() as Promise<CatalogProduct[]>;
+      })
+      .then((products) => {
+        setSneakers(products);
+        setCatalogStatus("ready");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalogStatus("error");
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     try {
@@ -83,7 +83,7 @@ export default function StorefrontHome() {
       if (savedBag) {
         const parsed: unknown = JSON.parse(savedBag);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          const validItems = Object.fromEntries(Object.entries(parsed).filter(([name, count]) => sneakers.some((item) => item.name === name) && typeof count === "number" && Number.isInteger(count) && count > 0));
+          const validItems = Object.fromEntries(Object.entries(parsed).filter(([id, count]) => /^[a-z0-9-]{1,80}$/.test(id) && typeof count === "number" && Number.isInteger(count) && count > 0 && count <= 99));
           setBag(validItems as Record<string, number>);
         }
       }
@@ -92,6 +92,12 @@ export default function StorefrontHome() {
     }
     setBagReady(true);
   }, []);
+
+  useEffect(() => {
+    if (catalogStatus !== "ready") return;
+    const availableIds = new Set(sneakers.map((product) => product.id));
+    setBag((items) => Object.fromEntries(Object.entries(items).filter(([id]) => availableIds.has(id))));
+  }, [catalogStatus, sneakers]);
 
   useEffect(() => {
     if (!bagReady) return;
@@ -119,6 +125,8 @@ export default function StorefrontHome() {
     const timeout = window.setTimeout(() => setRecentlyAdded(null), 6000);
     return () => window.clearTimeout(timeout);
   }, [recentlyAdded]);
+
+  const recentlyAddedProduct = sneakers.find((product) => product.id === recentlyAdded);
 
   return (
     <main className="shop-shell">
@@ -175,14 +183,17 @@ export default function StorefrontHome() {
       <section className="collection section-wrap" id="collection">
         <div className="section-heading"><div><p className="eyebrow">A small collection, made to go far</p><h2>Find your <em>everyday.</em></h2></div><a className="text-link" href="#collection">Shop all styles <ArrowIcon /></a></div>
         <div className="product-grid">
+          {catalogStatus === "loading" && <p role="status">Loading the latest collection…</p>}
+          {catalogStatus === "error" && <p role="alert">The live catalog is unavailable. Check that the API is running, then <button type="button" onClick={() => window.location.reload()}>try again</button>.</p>}
+          {catalogStatus === "ready" && sneakers.length === 0 && <p>No products are available right now.</p>}
           {sneakers.map((sneaker) => (
-            <article className="product-card" key={sneaker.name}>
+            <article className="product-card" key={sneaker.id}>
               <div className="product-card__image">
                 <span className="product-badge">{sneaker.badge}</span>
                 <SneakerArtwork color={sneaker.color} mark={sneaker.mark} />
-                <button className={`product-add ${recentlyAdded === sneaker.name ? "product-add--added" : ""}`} type="button" aria-label={`Add ${sneaker.name} to bag`} onClick={() => addToBag(sneaker.name)}><span aria-hidden="true">{recentlyAdded === sneaker.name ? "✓" : "+"}</span><span>{recentlyAdded === sneaker.name ? "Added" : "Add to bag"}</span></button>
+                <button className={`product-add ${recentlyAdded === sneaker.id ? "product-add--added" : ""}`} type="button" disabled={!sneaker.inStock} aria-label={sneaker.inStock ? `Add ${sneaker.name} to bag` : `${sneaker.name} is sold out`} onClick={() => addToBag(sneaker)}><span aria-hidden="true">{recentlyAdded === sneaker.id ? "✓" : "+"}</span><span>{!sneaker.inStock ? "Sold out" : recentlyAdded === sneaker.id ? "Added" : "Add to bag"}</span></button>
               </div>
-              <div className="product-info"><div><h3>{sneaker.name}</h3><p>{sneaker.category}</p></div><span className="product-price">{sneaker.price}</span></div>
+              <div className="product-info"><div><h3>{sneaker.name}</h3><p>{sneaker.category}</p></div><span className="product-price">{formatPrice(sneaker.priceCents)}</span></div>
             </article>
           ))}
         </div>
@@ -191,17 +202,17 @@ export default function StorefrontHome() {
       <section className="story section-wrap" id="story"><div className="story-mark" aria-hidden="true">s.</div><div><p className="eyebrow">Less, but better</p><h2>Made for the long way <em>home.</em></h2></div><a className="story-link" href="#home">Back to top <ArrowIcon /></a></section>
       <footer className="shop-footer"><a className="wordmark" href="#home">shusto<span>.</span></a><span>Thoughtful footwear for wherever life takes you.</span><span>© 2026 Shusto Studio</span></footer>
 
-      {recentlyAdded && <div className="shop-toast" role="status" key={recentlyAdded}><span className="shop-toast__check">✓</span><span><strong>Added to your bag</strong><small>{recentlyAdded} · Qty {bag[recentlyAdded]}</small></span><button type="button" onClick={() => { setRecentlyAdded(null); setSearchOpen(false); setCheckoutStep("bag"); setBagOpen(true); }}>View bag</button></div>}
+      {recentlyAddedProduct && <div className="shop-toast" role="status" key={recentlyAddedProduct.id}><span className="shop-toast__check">✓</span><span><strong>Added to your bag</strong><small>{recentlyAddedProduct.name} · Qty {bag[recentlyAddedProduct.id]}</small></span><button type="button" onClick={() => { setRecentlyAdded(null); setSearchOpen(false); setCheckoutStep("bag"); setBagOpen(true); }}>View bag</button></div>}
 
       {(searchOpen || bagOpen) && <div className={`shop-overlay ${bagOpen ? "shop-overlay--drawer" : ""}`} role="presentation" onClick={() => { setSearchOpen(false); setBagOpen(false); }}>
         <section className={`shop-dialog ${bagOpen ? "shop-dialog--bag" : ""}`} role="dialog" aria-modal="true" aria-label={searchOpen ? "Search the collection" : checkoutStep === "bag" ? "Shopping bag" : checkoutStep === "details" ? "Checkout delivery details" : "Checkout preview confirmation"} onClick={(event) => event.stopPropagation()}>
           <div className="shop-dialog__heading"><h2>{searchOpen ? "Find your everyday." : checkoutStep === "bag" ? "Your bag" : checkoutStep === "details" ? "Checkout" : "Checkout preview"}</h2><button type="button" className="dialog-close" onClick={() => { setSearchOpen(false); setBagOpen(false); }} aria-label="Close">×</button></div>
           {searchOpen ? <>
             <label className="search-field"><span className="sr-only">Search shoes</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search styles or activities" /></label>
-            <div className="search-results">{filteredSneakers.length ? filteredSneakers.map((sneaker) => <button key={sneaker.name} type="button" onClick={() => { setSearchOpen(false); document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" }); }}><span>{sneaker.name}<small>{sneaker.category}</small></span><span>{sneaker.price} ↗</span></button>) : <p>No styles found. Try “runner” or “everyday”.</p>}</div>
+            <div className="search-results">{filteredSneakers.length ? filteredSneakers.map((sneaker) => <button key={sneaker.id} type="button" onClick={() => { setSearchOpen(false); document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" }); }}><span>{sneaker.name}<small>{sneaker.category}</small></span><span>{formatPrice(sneaker.priceCents)} ↗</span></button>) : <p>No styles found. Try “runner” or “everyday”.</p>}</div>
           </> : <>
             {checkoutStep === "bag" && <>
-            {bagCount ? <><div className="bag-items">{sneakers.filter((sneaker) => bag[sneaker.name]).map((sneaker) => <div className="bag-item" key={sneaker.name}><span className={`bag-item__art product-art--${sneaker.color}`} aria-hidden="true">{sneaker.mark}</span><span className="bag-item__details"><strong>{sneaker.name}</strong><small>{sneaker.category} · {sneaker.price}</small><span className="quantity-control"><button type="button" aria-label={`Decrease ${sneaker.name} quantity`} onClick={() => setBag((items) => { const next = { ...items }; if (next[sneaker.name] <= 1) delete next[sneaker.name]; else next[sneaker.name] -= 1; return next; })}>−</button><span>{bag[sneaker.name]}</span><button type="button" aria-label={`Increase ${sneaker.name} quantity`} onClick={() => setBag((items) => ({ ...items, [sneaker.name]: items[sneaker.name] + 1 }))}>+</button></span></span><span className="bag-item__total">${Number(sneaker.price.slice(1)) * bag[sneaker.name]}</span></div>)}</div><div className="bag-subtotal"><span>Subtotal</span><strong>${bagSubtotal.toFixed(2)}</strong></div><p className="bag-shipping">Shipping and taxes calculated at checkout.</p></> : <div className="empty-bag"><p>Your bag is taking a breather. Add a pair to get moving.</p><button type="button" className="empty-bag__browse" onClick={() => { setBagOpen(false); document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" }); }}>Browse the collection <ArrowIcon /></button></div>}
+            {bagCount ? <><div className="bag-items">{sneakers.filter((sneaker) => bag[sneaker.id]).map((sneaker) => <div className="bag-item" key={sneaker.id}><span className={`bag-item__art product-art--${sneaker.color}`} aria-hidden="true">{sneaker.mark}</span><span className="bag-item__details"><strong>{sneaker.name}</strong><small>{sneaker.category} · {formatPrice(sneaker.priceCents)}</small><span className="quantity-control"><button type="button" aria-label={`Decrease ${sneaker.name} quantity`} onClick={() => setBag((items) => { const next = { ...items }; if (next[sneaker.id] <= 1) delete next[sneaker.id]; else next[sneaker.id] -= 1; return next; })}>−</button><span>{bag[sneaker.id]}</span><button type="button" aria-label={`Increase ${sneaker.name} quantity`} disabled={bag[sneaker.id] >= 99 || !sneaker.inStock} onClick={() => setBag((items) => ({ ...items, [sneaker.id]: Math.min(items[sneaker.id] + 1, 99) }))}>+</button></span></span><span className="bag-item__total">{formatPrice(sneaker.priceCents * bag[sneaker.id])}</span></div>)}</div><div className="bag-subtotal"><span>Subtotal</span><strong>{formatPrice(Math.round(bagSubtotal * 100))}</strong></div><p className="bag-shipping">Shipping and taxes calculated at checkout.</p></> : <div className="empty-bag"><p>Your bag is taking a breather. Add a pair to get moving.</p><button type="button" className="empty-bag__browse" onClick={() => { setBagOpen(false); document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" }); }}>Browse the collection <ArrowIcon /></button></div>}
             <button type="button" className="button button--dark bag-checkout" disabled={!bagCount || !bagReady} onClick={() => setCheckoutStep("details")}>{bagReady ? "Continue to checkout" : "Loading your bag…"} <ArrowIcon /></button>
             </>}
             {checkoutStep === "details" && <form className="checkout-form" onSubmit={(event) => { event.preventDefault(); setCheckoutStep("checked"); }}>

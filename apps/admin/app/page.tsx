@@ -2,13 +2,30 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
+import type { AdminProduct } from "@sneaker-platform/types";
+import type { FormEvent } from "react";
 
-const inventory = [
-  { name: "Cloudrunner 02", sku: "SHS-CR02-CRM", category: "Running", stock: 128, status: "In stock", tone: "good", price: "$148" },
-  { name: "Studio High", sku: "SHS-SH01-OLV", category: "Lifestyle", stock: 46, status: "In stock", tone: "good", price: "$172" },
-  { name: "Terrain One", sku: "SHS-TR01-SND", category: "Everyday", stock: 8, status: "Low stock", tone: "low", price: "$156" },
-  { name: "Cloudrunner 02", sku: "SHS-CR02-SGE", category: "Running", stock: 0, status: "Sold out", tone: "out", price: "$148" },
-];
+const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+
+type InventoryItem = AdminProduct & { status: "In stock" | "Low stock" | "Sold out"; tone: "good" | "low" | "out"; price: string };
+
+function parseInventory(payload: unknown): InventoryItem[] {
+  if (!Array.isArray(payload)) throw new Error("Invalid product response");
+  return payload.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object") throw new Error("Invalid product response");
+    const product = entry as AdminProduct;
+    if (typeof product.id !== "string" || typeof product.name !== "string" || typeof product.sku !== "string" || typeof product.category !== "string" || typeof product.stock !== "number" || !Number.isSafeInteger(product.stock) || typeof product.priceCents !== "number" || typeof product.active !== "boolean") {
+      throw new Error("Invalid product response");
+    }
+    return { ...product, status: product.stock === 0 ? "Sold out" : product.stock < 10 ? "Low stock" : "In stock", tone: product.stock === 0 ? "out" : product.stock < 10 ? "low" : "good", price: new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(product.priceCents / 100) };
+  });
+}
+
+async function fetchAdminInventory(token: string): Promise<InventoryItem[]> {
+  const response = await fetch(`${apiUrl}/admin/products`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  if (!response.ok) throw new Error(response.status === 401 || response.status === 503 ? "Admin authentication is not configured or was rejected." : "The inventory service could not be reached.");
+  return parseInventory(await response.json());
+}
 
 const bars = [26, 38, 31, 51, 42, 63, 47, 69, 54, 77, 62, 89, 72, 100, 79, 91, 67, 83, 58, 76, 65, 92, 73, 86];
 const salesReport: Record<string, Array<{ product: string; units: number; revenue: number; tone: string }>> = {
@@ -89,15 +106,20 @@ export default function AdministrationHome() {
   const [assets, setAssets] = useState<ProductAsset[]>([]);
   const [assetFilter, setAssetFilter] = useState<"All" | AssetCategory>("All");
   const [assetCategory, setAssetCategory] = useState<AssetCategory>("Running");
-  const [assetProduct, setAssetProduct] = useState(inventory[0].name);
+  const [assetProduct, setAssetProduct] = useState("Cloudrunner 02");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [assetStatus, setAssetStatus] = useState<"loading" | "ready" | "error">("loading");
   const [assetMessage, setAssetMessage] = useState("");
   const [isUploading, setIsUploading] = useState(false);
+  const [apiToken, setApiToken] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [inventoryStatus, setInventoryStatus] = useState<"disconnected" | "loading" | "ready" | "error">("disconnected");
+  const [inventoryMessage, setInventoryMessage] = useState("");
   const previewUrls = useRef<string[]>([]);
   const filteredInventory = useMemo(
     () => inventory.filter((item) => `${item.name} ${item.sku} ${item.category} ${item.status}`.toLowerCase().includes(searchTerm.toLowerCase())),
-    [searchTerm],
+    [inventory, searchTerm],
   );
   const visibleBars = dateRange === "7" ? bars.slice(-7) : dateRange === "90" ? [...bars, ...bars.slice(-6)] : bars;
   const filteredAssets = assets.filter((asset) => assetFilter === "All" || asset.category === assetFilter);
@@ -158,6 +180,50 @@ export default function AdministrationHome() {
     }
   };
 
+  const connectAdmin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const submittedToken = tokenDraft.trim() || apiToken;
+    if (submittedToken.length < 32) {
+      setInventoryStatus("error");
+      setInventoryMessage("Enter the configured admin token (at least 32 characters).");
+      return;
+    }
+    setInventoryStatus("loading");
+    setInventoryMessage("Connecting to the protected inventory API…");
+    try {
+      const products = await fetchAdminInventory(submittedToken);
+      window.sessionStorage.setItem("shusto-admin-api-token", submittedToken);
+      setApiToken(submittedToken);
+      setTokenDraft("");
+      setInventory(products);
+      setInventoryStatus("ready");
+      setInventoryMessage("Connected. Inventory changes are shared with the storefront.");
+    } catch (error) {
+      window.sessionStorage.removeItem("shusto-admin-api-token");
+      setApiToken("");
+      setTokenDraft("");
+      setInventoryStatus("error");
+      setInventoryMessage(error instanceof Error ? error.message : "Could not connect to the inventory API.");
+    }
+  };
+
+  const updateStock = async (productId: string, stock: number) => {
+    if (!apiToken || !Number.isSafeInteger(stock) || stock < 0 || stock > 1_000_000) return;
+    try {
+      const response = await fetch(`${apiUrl}/admin/products/${encodeURIComponent(productId)}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ stock }),
+      });
+      if (!response.ok) throw new Error("The API rejected this inventory update.");
+      const [updated] = parseInventory([await response.json()]);
+      setInventory((products) => products.map((product) => product.id === updated.id ? updated : product));
+      setInventoryMessage(`${updated.name} stock updated. The storefront now reflects ${updated.stock} pairs.`);
+    } catch (error) {
+      setInventoryMessage(error instanceof Error ? error.message : "Could not update inventory.");
+    }
+  };
+
   useEffect(() => {
     if (!searchOpen && !notificationsOpen && !activityMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -177,6 +243,21 @@ export default function AdministrationHome() {
     return () => previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
+  useEffect(() => {
+    const savedToken = window.sessionStorage.getItem("shusto-admin-api-token");
+    if (!savedToken) return;
+    setInventoryStatus("loading");
+    void fetchAdminInventory(savedToken).then((products) => {
+      setApiToken(savedToken);
+      setInventory(products);
+      setInventoryStatus("ready");
+    }).catch((error: unknown) => {
+      window.sessionStorage.removeItem("shusto-admin-api-token");
+      setInventoryStatus("error");
+      setInventoryMessage(error instanceof Error ? error.message : "Could not connect to the inventory API.");
+    });
+  }, []);
+
   return (
     <main className="admin-shell">
       <aside className="sidebar">
@@ -184,7 +265,7 @@ export default function AdministrationHome() {
         <p className="sidebar-label">WORKSPACE</p>
         <nav className="sidebar-nav" aria-label="Administration navigation">
           <a className="sidebar-nav__link sidebar-nav__link--active" href="#overview"><Icon name="grid" /> Overview</a>
-          <a className="sidebar-nav__link" href="#inventory"><Icon name="box" /> Products <span className="nav-count">24</span></a>
+          <a className="sidebar-nav__link" href="#inventory"><Icon name="box" /> Products <span className="nav-count">{inventory.length}</span></a>
           <a className="sidebar-nav__link" href="#orders"><Icon name="orders" /> Orders <span className="nav-count nav-count--accent">6</span></a>
           <a className="sidebar-nav__link" href="#analytics"><Icon name="chart" /> Analytics</a>
           <a className="sidebar-nav__link" href="#sales-report"><Icon name="chart" /> Best sellers</a>
@@ -201,7 +282,7 @@ export default function AdministrationHome() {
         <header className="admin-topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-actions">{searchOpen && <><input className="topbar-search" aria-label="Search inventory" autoFocus placeholder="Search inventory…" value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} />{searchTerm && <span className="search-count" aria-live="polite">{filteredInventory.length}</span>}</>}<button className={`icon-button ${searchOpen ? "icon-button--active" : ""}`} type="button" aria-label={searchOpen ? "Close search" : "Search inventory"} aria-expanded={searchOpen} onClick={() => { setSearchOpen((open) => !open); if (searchOpen) setSearchTerm(""); }}><Icon name="search" /></button><div className="notification-wrap"><button className="icon-button notification-button" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}><Icon name="bell" />{hasUnread && <i />}</button>{notificationsOpen && <div className="notification-popover"><strong>Notifications</strong><p>{hasUnread ? "3 updates need your attention." : "You’re all caught up."}</p><a href="#inventory" onClick={() => { setNotificationsOpen(false); setHasUnread(false); }}>Review low stock <Icon name="arrow" /></a><button type="button" onClick={() => setHasUnread(false)}>Mark all as read</button></div>}</div><span className="topbar-date">Thursday, April 16</span></div></header>
 
         <div className="dashboard-content" id="overview">
-          <section className="welcome-row"><div><p className="dashboard-kicker">THURSDAY, APRIL 16, 2026</p><h1>Good morning, Jamie <span>✳</span></h1><p className="welcome-copy">Here&apos;s what&apos;s happening with your store today.</p></div><label className="select-wrap"><span className="sr-only">Dashboard date range</span><select className="date-filter" value={dateRange} onChange={(event) => setDateRange(event.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label></section>
+          <section className="welcome-row"><div><p className="dashboard-kicker">THURSDAY, APRIL 16, 2026</p><h1>Good morning, Jamie <span>✳</span></h1><p className="welcome-copy">Catalog and inventory are live. Sales, orders, and analytics below are sample data.</p></div><label className="select-wrap"><span className="sr-only">Dashboard date range</span><select className="date-filter" value={dateRange} onChange={(event) => setDateRange(event.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label></section>
 
           <section className="metric-grid" aria-label="Store performance overview">
             <article className="metric-card"><div className="metric-top"><span>Total sales</span><span className="metric-icon metric-icon--sage">↗</span></div><strong>$24,680<span>.00</span></strong><div className="metric-foot"><span className="trend-positive">↗ 12.8%</span><span> vs. previous period</span></div><div className="mini-sparkline mini-sparkline--sales"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
@@ -217,28 +298,43 @@ export default function AdministrationHome() {
 
           <section className="panel sales-report" id="sales-report"><div className="panel-heading"><div><h2>Best-selling shoes</h2><p>Models ranked by pairs sold · last {dateRange} days</p></div><span className="report-sample-badge">Sample data</span></div><div className="sales-report__rows">{salesReport[dateRange].map((item, index) => <article className="sales-rank" key={item.product}><span className="sales-rank__number">0{index + 1}</span><div className="sales-rank__main"><div className="sales-rank__details"><strong>{item.product}</strong><span>{item.units} pairs · ${item.revenue.toLocaleString()} revenue</span></div><div className="sales-rank__track"><span className={`sales-rank__bar sales-rank__bar--${item.tone}`} style={{ width: `${(item.units / salesReport[dateRange][0].units) * 100}%` }} /></div></div><span className="sales-rank__units">{item.units}</span></article>)}</div><p className="report-disclaimer">This is example report data for the dashboard preview. Connect order records to show live sales rankings.</p></section>
 
-          <section className="panel inventory-panel" id="inventory"><div className="panel-heading inventory-heading"><div><h2>Inventory snapshot</h2><p>{searchTerm ? `${filteredInventory.length} matching products` : "A quick look at your product availability"}</p></div><a className="view-inventory" href="#inventory">Manage inventory <Icon name="arrow" /></a></div><div className="inventory-table-wrap"><table className="inventory-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>IN STOCK</th><th>STATUS</th><th>PRICE</th><th /></tr></thead><tbody>{filteredInventory.map((item, index) => <Fragment key={item.sku}><tr><td><div className="table-product"><span className={`product-swatch product-swatch--${index + 1}`}>✳</span><span><strong>{item.name}</strong><small>{item.sku}</small></span></div></td><td>{item.category}</td><td>{item.stock} pairs</td><td><span className={`status-pill status-pill--${item.tone}`}><i />{item.status}</span></td><td className="table-price">{item.price}</td><td className="table-more"><button className="row-action" type="button" aria-label={`View ${item.name} details`} aria-expanded={expandedSku === item.sku} onClick={() => setExpandedSku((sku) => sku === item.sku ? null : item.sku)}>···</button></td></tr>{expandedSku === item.sku && <tr className="inventory-detail-row"><td colSpan={6}><strong>{item.name}</strong> · SKU {item.sku} · {item.stock ? `${item.stock} pairs available` : "Restock required"}. Category: {item.category}.</td></tr>}</Fragment>)}</tbody></table>{filteredInventory.length === 0 && <p className="empty-inventory">No products match “{searchTerm}”.</p>}</div><a className="mobile-inventory-link" href="#inventory">View all 24 products <Icon name="arrow" /></a></section>
-
-          <section className="panel asset-panel" id="assets">
-            <div className="panel-heading asset-heading"><div><h2>Product image library</h2><p>Upload and organize product photography by shoe and category.</p></div><span className="asset-count">{assets.length} {assets.length === 1 ? "image" : "images"}</span></div>
-            <div className="asset-upload-controls">
-              <label className="asset-select-label">Shoe<select value={assetProduct} onChange={(event) => { const selectedProduct = inventory.find((item) => item.name === event.target.value); setAssetProduct(event.target.value); if (selectedProduct && assetCategories.includes(selectedProduct.category as AssetCategory)) setAssetCategory(selectedProduct.category as AssetCategory); }}><option>Cloudrunner 02</option><option>Studio High</option><option>Terrain One</option></select></label>
-              <label className="asset-select-label">Category<select value={assetCategory} onChange={(event) => setAssetCategory(event.target.value as AssetCategory)}>{assetCategories.map((category) => <option key={category}>{category}</option>)}</select></label>
-              <label className="asset-dropzone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); handleFiles(event.dataTransfer.files); }}>
-                <input id="asset-file-input" type="file" accept="image/*" multiple onChange={(event) => { if (event.target.files) handleFiles(event.target.files); event.target.value = ""; }} />
-                <span className="asset-dropzone__icon"><Icon name="image" /></span><span><strong>Choose images</strong><small>or drag and drop · up to 10 MB per image</small></span>
-              </label>
-              <button className="asset-upload-button" type="button" disabled={isUploading} onClick={() => { if (!selectedFiles.length) { document.getElementById("asset-file-input")?.click(); return; } void uploadSelectedFiles(); }}>{isUploading ? "Uploading…" : selectedFiles.length ? `Upload ${selectedFiles.length} image${selectedFiles.length === 1 ? "" : "s"}` : "Choose images to upload"}</button>
+          <section className="panel inventory-panel" id="inventory">
+            <div className="panel-heading inventory-heading"><div><h2>Inventory snapshot</h2><p>{searchTerm ? `${filteredInventory.length} matching products` : "Live catalog and stock levels"}</p></div><span className="report-sample-badge">{inventoryStatus === "ready" ? "Live API" : "API connection required"}</span></div>
+            <form className="inventory-connection" onSubmit={connectAdmin}>
+              <label htmlFor="admin-api-token">Admin API token</label>
+              <input id="admin-api-token" type="password" autoComplete="off" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} placeholder={apiToken ? "Connected in this tab; leave blank to refresh" : "Paste the configured ADMIN_API_TOKEN"} required={!apiToken} minLength={apiToken ? undefined : 32} />
+              <button type="submit" disabled={inventoryStatus === "loading"}>{inventoryStatus === "loading" ? "Connecting…" : apiToken ? "Refresh inventory" : "Connect securely"}</button>
+              {apiToken && <button type="button" onClick={() => { window.sessionStorage.removeItem("shusto-admin-api-token"); setApiToken(""); setTokenDraft(""); setInventory([]); setInventoryStatus("disconnected"); setInventoryMessage("Disconnected from the admin API."); }}>Disconnect</button>}
+            </form>
+            <p className="inventory-feedback" role="status">{inventoryMessage || (inventoryStatus === "disconnected" ? "Inventory writes are disabled until the API token is configured and verified." : "")}</p>
+            <div className="inventory-table-wrap"><table className="inventory-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>IN STOCK</th><th>STATUS</th><th>PRICE</th><th /></tr></thead><tbody>{filteredInventory.map((item, index) => <Fragment key={item.sku}><tr><td><div className="table-product"><span className={`product-swatch product-swatch--${index + 1}`}>✳</span><span><strong>{item.name}</strong><small>{item.sku}</small></span></div></td><td>{item.category}</td><td><div className="stock-editor" role="group" aria-label={`${item.name} inventory controls`}><button type="button" aria-label={`Decrease ${item.name} stock`} disabled={!apiToken || item.stock === 0} onClick={() => void updateStock(item.id, item.stock - 1)}>−</button><strong>{item.stock}</strong><button type="button" aria-label={`Increase ${item.name} stock`} disabled={!apiToken || item.stock >= 1_000_000} onClick={() => void updateStock(item.id, item.stock + 1)}>+</button><span>pairs</span></div></td><td><span className={`status-pill status-pill--${item.tone}`}><i />{item.status}</span></td><td className="table-price">{item.price}</td><td className="table-more"><button className="row-action" type="button" aria-label={`View ${item.name} details`} aria-expanded={expandedSku === item.sku} onClick={() => setExpandedSku((sku) => sku === item.sku ? null : item.sku)}>···</button></td></tr>{expandedSku === item.sku && <tr className="inventory-detail-row"><td colSpan={6}><strong>{item.name}</strong> · SKU {item.sku} · {item.stock ? `${item.stock} pairs available` : "Restock required"}. Category: {item.category}.</td></tr>}</Fragment>)}</tbody></table>
+              {inventoryStatus === "loading" && <p className="empty-inventory" role="status">Loading live inventory…</p>}
+              {inventoryStatus === "error" && <p className="empty-inventory" role="alert">{inventoryMessage || "The inventory API could not be reached."}</p>}
+              {inventoryStatus === "disconnected" && <p className="empty-inventory">Connect to the protected inventory API to manage products.</p>}
+              {inventoryStatus === "ready" && filteredInventory.length === 0 && <p className="empty-inventory">{searchTerm ? `No products match “${searchTerm}”.` : "No products are available."}</p>}
             </div>
-            {assetMessage && <p className="asset-feedback" role="status">{assetMessage}</p>}
-            <div className="asset-gallery-heading"><div className="asset-filter-tabs" role="group" aria-label="Filter images by category">{(["All", ...assetCategories] as const).map((category) => <button key={category} className={assetFilter === category ? "asset-filter--active" : ""} type="button" aria-pressed={assetFilter === category} onClick={() => setAssetFilter(category)}>{category}</button>)}</div><span>Saved in this browser</span></div>
-            {assetStatus === "loading" ? <div className="asset-empty">Loading your image library…</div> : assetStatus === "error" && !assets.length ? <div className="asset-empty asset-empty--error">Image library storage is unavailable in this browser. Try a current browser with site storage enabled.</div> : filteredAssets.length ? <div className="asset-grid">{filteredAssets.map((asset) => <article className="asset-card" key={asset.id}><div className="asset-card__image"><Image src={asset.previewUrl} alt={`${asset.product} product photo`} width={480} height={360} unoptimized loading="lazy" /><button type="button" aria-label={`Remove ${asset.name}`} onClick={() => void deleteAsset(asset.id)}>×</button></div><div className="asset-card__details"><strong title={asset.name}>{asset.name}</strong><span>{asset.product}</span><small>{asset.category} · {new Date(asset.createdAt).toLocaleDateString()}</small></div></article>)}</div> : <div className="asset-empty">{assetFilter === "All" ? "Your image library is empty. Choose images above to add your first product photos." : `No ${assetFilter.toLowerCase()} images yet. Upload a photo and assign it to this category.`}</div>}
-            <p className="asset-storage-note">Images are stored in this browser on this device. They are not yet synced to the storefront or shared with other staff.</p>
+            <a className="mobile-inventory-link" href="#inventory">View {inventory.length} products <Icon name="arrow" /></a>
           </section>
 
-          <section className="panel lower-panel" id="orders"><div className="panel-heading"><div><h2>Recent orders</h2><p>Orders ready for fulfillment</p></div><span className="orders-count">6 open</span></div><div className="order-list"><div><span><strong>#SH-2084</strong><small>Alex Morgan · 2 items</small></span><span>Today · $296.00</span><b>Unfulfilled</b></div><div><span><strong>#SH-2083</strong><small>Sam Kim · 1 item</small></span><span>Today · $172.00</span><b>Processing</b></div><div><span><strong>#SH-2082</strong><small>Taylor Brooks · 1 item</small></span><span>Yesterday · $148.00</span><b>Shipped</b></div></div></section>
-          <section className="panel lower-panel settings-panel" id="settings"><div className="panel-heading"><div><h2>Store settings</h2><p>Workspace preferences for Shusto Studio</p></div></div><div className="settings-row"><span><strong>Low-stock alerts</strong><small>Get notified when a product has fewer than 10 pairs.</small></span><label className="toggle-control"><input type="checkbox" defaultChecked /><span /></label></div><div className="settings-row"><span><strong>Daily sales summary</strong><small>Receive a daily email summary of store activity.</small></span><label className="toggle-control"><input type="checkbox" /><span /></label></div></section>
+          <section className="panel asset-panel" id="assets">
+            <div className="panel-heading asset-heading"><div><h2>Product image library</h2><p>Upload and organize local product photography by shoe and category.</p></div><span className="asset-count">{assets.length} {assets.length === 1 ? "image" : "images"}</span></div>
+            <div className="asset-upload-controls">
+              <label className="asset-select-label">Shoe<select value={assetProduct} onChange={(event) => { const selectedProduct = inventory.find((item) => item.name === event.target.value); setAssetProduct(event.target.value); if (selectedProduct && assetCategories.includes(selectedProduct.category as AssetCategory)) setAssetCategory(selectedProduct.category as AssetCategory); }}><option value="Cloudrunner 02">Cloudrunner 02</option>{inventory.filter((item) => item.name !== "Cloudrunner 02").map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}</select></label>
+              <label className="asset-select-label">Category<select value={assetCategory} onChange={(event) => setAssetCategory(event.target.value as AssetCategory)}>{assetCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
+              <label className="asset-dropzone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); handleFiles(event.dataTransfer.files); }}>
+                <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { if (event.target.files) handleFiles(event.target.files); event.target.value = ""; }} />
+                <span className="asset-dropzone__icon"><Icon name="image" /></span><span><strong>Choose images</strong><small>or drag and drop · PNG, JPEG, WebP · 10 MB max</small></span>
+              </label>
+              <button className="asset-upload-button" type="button" disabled={isUploading} onClick={() => { if (!selectedFiles.length) { document.querySelector<HTMLInputElement>(".asset-dropzone input")?.click(); return; } void uploadSelectedFiles(); }}>{isUploading ? "Uploading…" : selectedFiles.length ? `Upload ${selectedFiles.length} image${selectedFiles.length === 1 ? "" : "s"}` : "Choose images to upload"}</button>
+            </div>
+            {assetMessage && <p className="asset-feedback" role="status">{assetMessage}</p>}
+            <div className="asset-gallery-heading"><div className="asset-filter-tabs" role="group" aria-label="Filter images by category">{(["All", ...assetCategories] as const).map((category) => <button key={category} className={assetFilter === category ? "asset-filter--active" : ""} type="button" aria-pressed={assetFilter === category} onClick={() => setAssetFilter(category)}>{category}</button>)}</div><span>Saved in this browser only</span></div>
+            {assetStatus === "loading" ? <div className="asset-empty">Loading your image library…</div> : assetStatus === "error" && !assets.length ? <div className="asset-empty asset-empty--error">Image library storage is unavailable. Try a current browser with site storage enabled.</div> : filteredAssets.length ? <div className="asset-grid">{filteredAssets.map((asset) => <article className="asset-card" key={asset.id}><div className="asset-card__image"><Image src={asset.previewUrl} alt={`${asset.product} product photo`} width={480} height={360} unoptimized loading="lazy" /><button type="button" aria-label={`Remove ${asset.name}`} onClick={() => void deleteAsset(asset.id)}>×</button></div><div className="asset-card__details"><strong title={asset.name}>{asset.name}</strong><span>{asset.product}</span><small>{asset.category} · {new Date(asset.createdAt).toLocaleDateString()}</small></div></article>)}</div> : <div className="asset-empty">{assetFilter === "All" ? "Your local image library is empty. Choose images above to add product photos." : `No ${assetFilter.toLowerCase()} images yet.`}</div>}
+            <p className="asset-storage-note">Image uploads stay in this browser on this device and are not yet shared with the storefront.</p>
+          </section>
 
+          <section className="panel lower-panel" id="orders"><div className="panel-heading"><div><h2>Recent orders</h2><p>Preview records only · order API not connected</p></div><span className="report-sample-badge">Sample data</span></div><div className="order-list"><div><span><strong>#SH-2084</strong><small>Alex Morgan · 2 items</small></span><span>Today · $296.00</span><b>Unfulfilled</b></div><div><span><strong>#SH-2083</strong><small>Sam Kim · 1 item</small></span><span>Today · $172.00</span><b>Processing</b></div><div><span><strong>#SH-2082</strong><small>Taylor Brooks · 1 item</small></span><span>Yesterday · $148.00</span><b>Shipped</b></div></div></section>
+          <section className="panel lower-panel settings-panel" id="settings"><div className="panel-heading"><div><h2>Store settings</h2><p>Preview controls only; settings are not persisted.</p></div></div><div className="settings-row"><span><strong>Low-stock alerts</strong><small>Get notified when a product has fewer than 10 pairs.</small></span><label className="toggle-control"><input type="checkbox" defaultChecked /><span /></label></div><div className="settings-row"><span><strong>Daily sales summary</strong><small>Receive a daily email summary of store activity.</small></span><label className="toggle-control"><input type="checkbox" /><span /></label></div></section>
           <footer className="admin-footer"><span>SHUSTO STUDIO · ADMINISTRATION</span><span>Made with intention <b>✳</b></span></footer>
         </div>
       </div>

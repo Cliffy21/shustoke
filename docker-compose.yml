@@ -47,6 +47,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: 4000
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?Set a strong ADMIN_API_TOKEN}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set exact trusted CORS_ORIGINS}
       DATABASE_URL: postgresql://platform:change-me@postgres:5432/sneaker_platform
       REDIS_URL: redis://redis:6379
     ports:
