@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from "@nestjs/common";
 import { timingSafeEqual } from "node:crypto";
+import Redis from "ioredis";
 
 type RequestWithIp = {
   ip?: string;
@@ -7,24 +8,53 @@ type RequestWithIp = {
 };
 
 @Injectable()
-export class ApiRateLimitGuard implements CanActivate {
-  private readonly requests = new Map<string, { count: number; resetAt: number }>();
-  private readonly windowMs = 60_000;
-  private readonly limit = 120;
+export class RedisRateLimitService {
+  private readonly client: Redis | null;
+  private readonly localBuckets = new Map<string, { count: number; resetAt: number }>();
 
-  canActivate(context: ExecutionContext): boolean {
+  constructor() {
+    this.client = process.env.REDIS_URL ? new Redis(process.env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1 }) : null;
+  }
+
+  async increment(ip: string, windowSeconds = 60): Promise<{ count: number; retryAfterSeconds: number }> {
+    if (!this.client) {
+      if (process.env.NODE_ENV === "production") {
+        throw new ServiceUnavailableException("REDIS_URL must be configured for distributed rate limiting");
+      }
+      const now = Date.now();
+      const current = this.localBuckets.get(ip);
+      const bucket = !current || current.resetAt <= now
+        ? { count: 0, resetAt: now + windowSeconds * 1000 }
+        : current;
+      bucket.count += 1;
+      this.localBuckets.set(ip, bucket);
+      return { count: bucket.count, retryAfterSeconds: Math.ceil((bucket.resetAt - now) / 1000) };
+    }
+    if (this.client.status === "wait") await this.client.connect();
+    const key = `rate-limit:${ip}`;
+    const count = await this.client.incr(key);
+    if (count === 1) await this.client.expire(key, windowSeconds);
+    const ttl = await this.client.ttl(key);
+    return { count, retryAfterSeconds: ttl > 0 ? ttl : windowSeconds };
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.client?.quit();
+  }
+}
+
+@Injectable()
+export class ApiRateLimitGuard implements CanActivate {
+  constructor(private readonly rateLimit: RedisRateLimitService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<RequestWithIp>();
     const key = request.ip ?? "unknown";
-    const now = Date.now();
-    const current = this.requests.get(key);
-    const bucket = !current || current.resetAt <= now ? { count: 0, resetAt: now + this.windowMs } : current;
-    bucket.count += 1;
-    this.requests.set(key, bucket);
+    const result = await this.rateLimit.increment(key);
 
-    if (this.requests.size > 10_000) {
-      for (const [ip, entry] of this.requests) if (entry.resetAt <= now) this.requests.delete(ip);
+    if (result.count > 120) {
+      throw new HttpException("Too many requests; try again shortly", HttpStatus.TOO_MANY_REQUESTS);
     }
-    if (bucket.count > this.limit) throw new HttpException("Too many requests; try again shortly", HttpStatus.TOO_MANY_REQUESTS);
     return true;
   }
 }

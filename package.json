@@ -6,7 +6,9 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently -k -n api,admin,storefront \"npm run dev --workspace=@sneaker-platform/api\" \"npm run dev --workspace=@sneaker-platform/admin\" \"npm run dev --workspace=@sneaker-platform/storefront\"",
+    "dev": "concurrently -k -n backend,admin,storefront \"node apps/backend/launch-python.cjs apps/backend/dev.py\" \"npm run dev --workspace=@sneaker-platform/admin\" \"npm run dev --workspace=@sneaker-platform/storefront\"",
+    "dev:backend": "node apps/backend/launch-python.cjs apps/backend/dev.py",
+    "migrate:backend": "node apps/backend/launch-python.cjs apps/backend/dev.py --migrate-only",
     "build": "npm run build --workspace=@sneaker-platform/api && npm run build --workspace=@sneaker-platform/admin && npm run build --workspace=@sneaker-platform/storefront",
     "lint": "npm run lint --workspace=@sneaker-platform/api && npm run lint --workspace=@sneaker-platform/admin && npm run lint --workspace=@sneaker-platform/storefront",
     "typecheck": "npm run typecheck --workspace=@sneaker-platform/api && npm run typecheck --workspace=@sneaker-platform/admin && npm run typecheck --workspace=@sneaker-platform/storefront",

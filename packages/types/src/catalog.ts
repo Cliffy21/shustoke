@@ -7,6 +7,7 @@ export type CatalogProduct = {
   color: string;
   mark: string;
   inStock: boolean;
+  imageUrl?: string | null;
 };
 
 export type AdminProduct = CatalogProduct & {

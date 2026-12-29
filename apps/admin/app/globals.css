@@ -1,12 +1,15 @@
 @import "tailwindcss";
 
 :root {
-  --admin-bg: #f7f8f5;
+  --admin-navy: #00142A;
+  --admin-sky: #B6E4FC;
+  --admin-coral: #FF6B61;
+  --admin-bg: #f5fafd;
   --admin-paper: #fff;
-  --admin-ink: #252820;
-  --admin-muted: #85877f;
-  --admin-line: #ebede7;
-  --admin-green: #65795b;
+  --admin-ink: var(--admin-navy);
+  --admin-muted: #627588;
+  --admin-line: #dcecf5;
+  --admin-green: var(--admin-coral);
   color-scheme: light;
   font-family: Arial, Helvetica, sans-serif;
   font-synthesis: none;
@@ -270,6 +273,22 @@ a { transition: color .2s ease, background-color .2s ease; }
 .mobile-inventory-link { display: none; }
 .admin-footer { display: flex; justify-content: space-between; padding: 19px 2px 0; color: #a2a49b; font-size: 7px; letter-spacing: .1em; }
 .admin-footer b { margin-left: 5px; color: #879579; }
+
+/* Shusto brand palette */
+.admin-brand > span, .search-count, .trend-positive, .panel-footer-link, .view-inventory, .mobile-inventory-link, .inventory-feedback, .asset-feedback { color: var(--admin-coral); }
+.sidebar-nav__link--active, .icon-button--active, .asset-filter-tabs button.asset-filter--active { border-color: #d8effb; background: #eaf7fe; color: var(--admin-navy); }
+.sidebar-nav__link--active svg { color: var(--admin-coral); }
+.metric-icon--sage, .metric-icon--blue { background: #eaf7fe; color: var(--admin-navy); }
+.metric-icon--sand { background: #fff0ed; color: var(--admin-coral); }
+.mini-sparkline i, .stock-progress span { background: var(--admin-sky); }
+.chart-bar { background: #d9f0fc; }
+.chart-bar:hover, .chart-bar--highlight { background: var(--admin-coral); }
+.inventory-connection button, .asset-upload-button { background: var(--admin-navy); }
+.inventory-connection button:hover:not(:disabled), .asset-upload-button:hover:not(:disabled) { background: #153b5c; }
+.asset-count { background: #eaf7fe; color: var(--admin-navy); }
+.asset-dropzone__icon { background: #eaf7fe; color: var(--admin-navy); }
+.status-pill--good { background: #eaf7fe; color: var(--admin-navy); }
+.status-pill--good i { background: var(--admin-coral); }
 
 @media (min-width: 1500px) {
   .dashboard-content { padding-top: 48px; }

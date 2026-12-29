@@ -8,7 +8,7 @@ export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
   @Get()
-  list(@Query("search") search = ""): CatalogProduct[] {
+  list(@Query("search") search = ""): Promise<CatalogProduct[]> {
     if (typeof search !== "string" || search.length > 100) {
       throw new BadRequestException("Search must be 100 characters or fewer");
     }
@@ -22,12 +22,12 @@ export class AdminCatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
   @Get()
-  list(): AdminProduct[] {
+  list(): Promise<AdminProduct[]> {
     return this.catalogService.listAdmin();
   }
 
   @Patch(":id")
-  update(@Param("id") id: string, @Body() body: unknown): AdminProduct {
+  update(@Param("id") id: string, @Body() body: unknown): Promise<AdminProduct> {
     const update = parseProductUpdate(body);
     return this.catalogService.update(id, update);
   }

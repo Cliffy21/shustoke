@@ -1,11 +1,12 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import type { AdminProduct } from "@sneaker-platform/types";
 import type { FormEvent } from "react";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+const apiOrigin = new URL(apiUrl, typeof window === "undefined" ? "http://localhost:3001" : window.location.origin).origin;
 
 type InventoryItem = AdminProduct & { status: "In stock" | "Low stock" | "Sold out"; tone: "good" | "low" | "out"; price: string };
 
@@ -35,46 +36,20 @@ const salesReport: Record<string, Array<{ product: string; units: number; revenu
 };
 const assetCategories = ["Running", "Lifestyle", "Everyday"] as const;
 type AssetCategory = (typeof assetCategories)[number];
-type StoredAsset = { id: string; name: string; product: string; category: AssetCategory; createdAt: string; blob: Blob };
-type ProductAsset = StoredAsset & { previewUrl: string };
+type ProductAsset = { id: string; name: string; product: string; productId: string; category: AssetCategory; createdAt: string; url: string };
 
-function openAssetDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = window.indexedDB.open("shusto-admin-assets", 1);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains("images")) request.result.createObjectStore("images", { keyPath: "id" });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Could not open the local image library."));
-  });
-}
-
-async function readStoredAssets(): Promise<StoredAsset[]> {
-  const database = await openAssetDatabase();
-  return new Promise((resolve, reject) => {
-    const request = database.transaction("images", "readonly").objectStore("images").getAll() as IDBRequest<StoredAsset[]>;
-    request.onsuccess = () => { database.close(); resolve(request.result); };
-    request.onerror = () => { database.close(); reject(request.error ?? new Error("Could not read the image library.")); };
-  });
-}
-
-async function writeStoredAsset(asset: StoredAsset): Promise<void> {
-  const database = await openAssetDatabase();
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction("images", "readwrite");
-    transaction.objectStore("images").put(asset);
-    transaction.oncomplete = () => { database.close(); resolve(); };
-    transaction.onerror = () => { database.close(); reject(transaction.error ?? new Error("Could not save this image.")); };
-  });
-}
-
-async function removeStoredAsset(id: string): Promise<void> {
-  const database = await openAssetDatabase();
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction("images", "readwrite");
-    transaction.objectStore("images").delete(id);
-    transaction.oncomplete = () => { database.close(); resolve(); };
-    transaction.onerror = () => { database.close(); reject(transaction.error ?? new Error("Could not remove this image.")); };
+async function fetchAdminAssets(token: string): Promise<ProductAsset[]> {
+  const response = await fetch(`${apiUrl}/admin/assets`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  if (!response.ok) throw new Error("The shared image library could not be loaded.");
+  const payload: unknown = await response.json();
+  if (!Array.isArray(payload)) throw new Error("Invalid image library response.");
+  return payload.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object") throw new Error("Invalid image library response.");
+    const asset = entry as Record<string, unknown>;
+    if (typeof asset.id !== "string" || typeof asset.name !== "string" || typeof asset.product !== "string" || typeof asset.productId !== "string" || typeof asset.createdAt !== "string" || typeof asset.url !== "string" || !assetCategories.includes(asset.category as AssetCategory)) {
+      throw new Error("Invalid image library response.");
+    }
+    return asset as ProductAsset;
   });
 }
 
@@ -106,7 +81,7 @@ export default function AdministrationHome() {
   const [assets, setAssets] = useState<ProductAsset[]>([]);
   const [assetFilter, setAssetFilter] = useState<"All" | AssetCategory>("All");
   const [assetCategory, setAssetCategory] = useState<AssetCategory>("Running");
-  const [assetProduct, setAssetProduct] = useState("Cloudrunner 02");
+  const [assetProduct, setAssetProduct] = useState("cloudrunner-02");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [assetStatus, setAssetStatus] = useState<"loading" | "ready" | "error">("loading");
   const [assetMessage, setAssetMessage] = useState("");
@@ -116,7 +91,6 @@ export default function AdministrationHome() {
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [inventoryStatus, setInventoryStatus] = useState<"disconnected" | "loading" | "ready" | "error">("disconnected");
   const [inventoryMessage, setInventoryMessage] = useState("");
-  const previewUrls = useRef<string[]>([]);
   const filteredInventory = useMemo(
     () => inventory.filter((item) => `${item.name} ${item.sku} ${item.category} ${item.status}`.toLowerCase().includes(searchTerm.toLowerCase())),
     [inventory, searchTerm],
@@ -124,46 +98,40 @@ export default function AdministrationHome() {
   const visibleBars = dateRange === "7" ? bars.slice(-7) : dateRange === "90" ? [...bars, ...bars.slice(-6)] : bars;
   const filteredAssets = assets.filter((asset) => assetFilter === "All" || asset.category === assetFilter);
 
-  const refreshAssets = async () => {
-    const storedAssets = await readStoredAssets();
-    previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
-    const nextAssets = storedAssets
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-      .map((asset) => ({ ...asset, previewUrl: URL.createObjectURL(asset.blob) }));
-    previewUrls.current = nextAssets.map((asset) => asset.previewUrl);
-    setAssets(nextAssets);
+  const refreshAssets = async (token: string) => {
+    setAssets(await fetchAdminAssets(token));
     setAssetStatus("ready");
   };
 
   const handleFiles = (files: FileList | File[]) => {
-    const images = Array.from(files).filter((file) => file.type.startsWith("image/") && file.size <= 10 * 1024 * 1024);
+    const images = Array.from(files).filter((file) => ["image/png", "image/jpeg", "image/webp"].includes(file.type) && file.size <= 10 * 1024 * 1024);
     const rejectedCount = files.length - images.length;
     setSelectedFiles((current) => [...current, ...images]);
     setAssetMessage(rejectedCount ? `${rejectedCount} file(s) skipped. Choose image files up to 10 MB each.` : images.length ? `${images.length} image${images.length === 1 ? "" : "s"} ready to upload.` : "Choose image files up to 10 MB each.");
   };
 
   const uploadSelectedFiles = async () => {
-    if (!selectedFiles.length || isUploading) return;
+    if (!selectedFiles.length || !apiToken || !assetProduct || isUploading) return;
     setIsUploading(true);
-    setAssetMessage("Saving images to this browser…");
+    setAssetMessage("Uploading images to the shared catalog…");
     try {
       for (const file of selectedFiles) {
-        const record: StoredAsset = {
-          id: crypto.randomUUID(),
-          name: file.name,
-          product: assetProduct,
-          category: assetCategory,
-          createdAt: new Date().toISOString(),
-          blob: file,
-        };
-        await writeStoredAsset(record);
+        const body = new FormData();
+        body.set("file", file);
+        body.set("category", assetCategory);
+        const response = await fetch(`${apiUrl}/admin/products/${encodeURIComponent(assetProduct)}/images`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiToken}` },
+          body,
+        });
+        if (!response.ok) throw new Error("The API rejected an image upload. Check the image type, size, and product selection.");
       }
       const count = selectedFiles.length;
       setSelectedFiles([]);
-      await refreshAssets();
-      setAssetMessage(`${count} image${count === 1 ? "" : "s"} uploaded and saved in this browser.`);
-    } catch {
-      setAssetMessage("Could not save the images. Check available browser storage and try again.");
+      await refreshAssets(apiToken);
+      setAssetMessage(`${count} image${count === 1 ? "" : "s"} uploaded to the shared product library.`);
+    } catch (error) {
+      setAssetMessage(error instanceof Error ? error.message : "Could not upload the images. Check the API connection and try again.");
       setAssetStatus("error");
     } finally {
       setIsUploading(false);
@@ -171,12 +139,17 @@ export default function AdministrationHome() {
   };
 
   const deleteAsset = async (id: string) => {
+    if (!apiToken) return;
     try {
-      await removeStoredAsset(id);
-      await refreshAssets();
-      setAssetMessage("Image removed from the library.");
-    } catch {
-      setAssetMessage("Could not remove this image. Please try again.");
+      const response = await fetch(`${apiUrl}/admin/assets/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${apiToken}` },
+      });
+      if (!response.ok) throw new Error("The API rejected this image removal.");
+      await refreshAssets(apiToken);
+      setAssetMessage("Image removed from the shared library.");
+    } catch (error) {
+      setAssetMessage(error instanceof Error ? error.message : "Could not remove this image. Please try again.");
     }
   };
 
@@ -198,6 +171,12 @@ export default function AdministrationHome() {
       setInventory(products);
       setInventoryStatus("ready");
       setInventoryMessage("Connected. Inventory changes are shared with the storefront.");
+      try {
+        await refreshAssets(submittedToken);
+      } catch {
+        setAssetStatus("error");
+        setAssetMessage("Connected to inventory, but the shared image library could not be loaded.");
+      }
     } catch (error) {
       window.sessionStorage.removeItem("shusto-admin-api-token");
       setApiToken("");
@@ -239,20 +218,22 @@ export default function AdministrationHome() {
   }, [searchOpen, notificationsOpen, activityMenuOpen]);
 
   useEffect(() => {
-    void refreshAssets().catch(() => setAssetStatus("error"));
-    return () => previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
-  }, []);
-
-  useEffect(() => {
     const savedToken = window.sessionStorage.getItem("shusto-admin-api-token");
-    if (!savedToken) return;
+    if (!savedToken) {
+      setAssetStatus("ready");
+      return;
+    }
     setInventoryStatus("loading");
-    void fetchAdminInventory(savedToken).then((products) => {
+    void Promise.all([fetchAdminInventory(savedToken), fetchAdminAssets(savedToken)]).then(([products, savedAssets]) => {
       setApiToken(savedToken);
       setInventory(products);
+      setAssets(savedAssets);
+      setAssetStatus("ready");
       setInventoryStatus("ready");
     }).catch((error: unknown) => {
       window.sessionStorage.removeItem("shusto-admin-api-token");
+      setApiToken("");
+      setAssetStatus("error");
       setInventoryStatus("error");
       setInventoryMessage(error instanceof Error ? error.message : "Could not connect to the inventory API.");
     });
@@ -304,7 +285,7 @@ export default function AdministrationHome() {
               <label htmlFor="admin-api-token">Admin API token</label>
               <input id="admin-api-token" type="password" autoComplete="off" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} placeholder={apiToken ? "Connected in this tab; leave blank to refresh" : "Paste the configured ADMIN_API_TOKEN"} required={!apiToken} minLength={apiToken ? undefined : 32} />
               <button type="submit" disabled={inventoryStatus === "loading"}>{inventoryStatus === "loading" ? "Connecting…" : apiToken ? "Refresh inventory" : "Connect securely"}</button>
-              {apiToken && <button type="button" onClick={() => { window.sessionStorage.removeItem("shusto-admin-api-token"); setApiToken(""); setTokenDraft(""); setInventory([]); setInventoryStatus("disconnected"); setInventoryMessage("Disconnected from the admin API."); }}>Disconnect</button>}
+              {apiToken && <button type="button" onClick={() => { window.sessionStorage.removeItem("shusto-admin-api-token"); setApiToken(""); setTokenDraft(""); setInventory([]); setAssets([]); setInventoryStatus("disconnected"); setInventoryMessage("Disconnected from the admin API."); }}>Disconnect</button>}
             </form>
             <p className="inventory-feedback" role="status">{inventoryMessage || (inventoryStatus === "disconnected" ? "Inventory writes are disabled until the API token is configured and verified." : "")}</p>
             <div className="inventory-table-wrap"><table className="inventory-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>IN STOCK</th><th>STATUS</th><th>PRICE</th><th /></tr></thead><tbody>{filteredInventory.map((item, index) => <Fragment key={item.sku}><tr><td><div className="table-product"><span className={`product-swatch product-swatch--${index + 1}`}>✳</span><span><strong>{item.name}</strong><small>{item.sku}</small></span></div></td><td>{item.category}</td><td><div className="stock-editor" role="group" aria-label={`${item.name} inventory controls`}><button type="button" aria-label={`Decrease ${item.name} stock`} disabled={!apiToken || item.stock === 0} onClick={() => void updateStock(item.id, item.stock - 1)}>−</button><strong>{item.stock}</strong><button type="button" aria-label={`Increase ${item.name} stock`} disabled={!apiToken || item.stock >= 1_000_000} onClick={() => void updateStock(item.id, item.stock + 1)}>+</button><span>pairs</span></div></td><td><span className={`status-pill status-pill--${item.tone}`}><i />{item.status}</span></td><td className="table-price">{item.price}</td><td className="table-more"><button className="row-action" type="button" aria-label={`View ${item.name} details`} aria-expanded={expandedSku === item.sku} onClick={() => setExpandedSku((sku) => sku === item.sku ? null : item.sku)}>···</button></td></tr>{expandedSku === item.sku && <tr className="inventory-detail-row"><td colSpan={6}><strong>{item.name}</strong> · SKU {item.sku} · {item.stock ? `${item.stock} pairs available` : "Restock required"}. Category: {item.category}.</td></tr>}</Fragment>)}</tbody></table>
@@ -317,20 +298,20 @@ export default function AdministrationHome() {
           </section>
 
           <section className="panel asset-panel" id="assets">
-            <div className="panel-heading asset-heading"><div><h2>Product image library</h2><p>Upload and organize local product photography by shoe and category.</p></div><span className="asset-count">{assets.length} {assets.length === 1 ? "image" : "images"}</span></div>
+            <div className="panel-heading asset-heading"><div><h2>Product image library</h2><p>Upload product photography shared with the storefront.</p></div><span className="asset-count">{assets.length} {assets.length === 1 ? "image" : "images"}</span></div>
             <div className="asset-upload-controls">
-              <label className="asset-select-label">Shoe<select value={assetProduct} onChange={(event) => { const selectedProduct = inventory.find((item) => item.name === event.target.value); setAssetProduct(event.target.value); if (selectedProduct && assetCategories.includes(selectedProduct.category as AssetCategory)) setAssetCategory(selectedProduct.category as AssetCategory); }}><option value="Cloudrunner 02">Cloudrunner 02</option>{inventory.filter((item) => item.name !== "Cloudrunner 02").map((product) => <option key={product.id} value={product.name}>{product.name}</option>)}</select></label>
+              <label className="asset-select-label">Shoe<select value={assetProduct} onChange={(event) => { const selectedProduct = inventory.find((item) => item.id === event.target.value); setAssetProduct(event.target.value); if (selectedProduct && assetCategories.includes(selectedProduct.category as AssetCategory)) setAssetCategory(selectedProduct.category as AssetCategory); }}><option value="" disabled>Select a product</option>{inventory.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}</select></label>
               <label className="asset-select-label">Category<select value={assetCategory} onChange={(event) => setAssetCategory(event.target.value as AssetCategory)}>{assetCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
               <label className="asset-dropzone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); handleFiles(event.dataTransfer.files); }}>
                 <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={(event) => { if (event.target.files) handleFiles(event.target.files); event.target.value = ""; }} />
                 <span className="asset-dropzone__icon"><Icon name="image" /></span><span><strong>Choose images</strong><small>or drag and drop · PNG, JPEG, WebP · 10 MB max</small></span>
               </label>
-              <button className="asset-upload-button" type="button" disabled={isUploading} onClick={() => { if (!selectedFiles.length) { document.querySelector<HTMLInputElement>(".asset-dropzone input")?.click(); return; } void uploadSelectedFiles(); }}>{isUploading ? "Uploading…" : selectedFiles.length ? `Upload ${selectedFiles.length} image${selectedFiles.length === 1 ? "" : "s"}` : "Choose images to upload"}</button>
+              <button className="asset-upload-button" type="button" disabled={!apiToken || !inventory.length || isUploading} onClick={() => { if (!selectedFiles.length) { document.querySelector<HTMLInputElement>(".asset-dropzone input")?.click(); return; } void uploadSelectedFiles(); }}>{isUploading ? "Uploading…" : !apiToken ? "Connect admin API first" : selectedFiles.length ? `Upload ${selectedFiles.length} image${selectedFiles.length === 1 ? "" : "s"}` : "Choose images to upload"}</button>
             </div>
             {assetMessage && <p className="asset-feedback" role="status">{assetMessage}</p>}
-            <div className="asset-gallery-heading"><div className="asset-filter-tabs" role="group" aria-label="Filter images by category">{(["All", ...assetCategories] as const).map((category) => <button key={category} className={assetFilter === category ? "asset-filter--active" : ""} type="button" aria-pressed={assetFilter === category} onClick={() => setAssetFilter(category)}>{category}</button>)}</div><span>Saved in this browser only</span></div>
-            {assetStatus === "loading" ? <div className="asset-empty">Loading your image library…</div> : assetStatus === "error" && !assets.length ? <div className="asset-empty asset-empty--error">Image library storage is unavailable. Try a current browser with site storage enabled.</div> : filteredAssets.length ? <div className="asset-grid">{filteredAssets.map((asset) => <article className="asset-card" key={asset.id}><div className="asset-card__image"><Image src={asset.previewUrl} alt={`${asset.product} product photo`} width={480} height={360} unoptimized loading="lazy" /><button type="button" aria-label={`Remove ${asset.name}`} onClick={() => void deleteAsset(asset.id)}>×</button></div><div className="asset-card__details"><strong title={asset.name}>{asset.name}</strong><span>{asset.product}</span><small>{asset.category} · {new Date(asset.createdAt).toLocaleDateString()}</small></div></article>)}</div> : <div className="asset-empty">{assetFilter === "All" ? "Your local image library is empty. Choose images above to add product photos." : `No ${assetFilter.toLowerCase()} images yet.`}</div>}
-            <p className="asset-storage-note">Image uploads stay in this browser on this device and are not yet shared with the storefront.</p>
+            <div className="asset-gallery-heading"><div className="asset-filter-tabs" role="group" aria-label="Filter images by category">{(["All", ...assetCategories] as const).map((category) => <button key={category} className={assetFilter === category ? "asset-filter--active" : ""} type="button" aria-pressed={assetFilter === category} onClick={() => setAssetFilter(category)}>{category}</button>)}</div><span>{apiToken ? "Stored by the backend and shared with the storefront" : "Connect the admin API to access shared images"}</span></div>
+            {!apiToken ? <div className="asset-empty">Connect the admin API in Inventory to upload and manage shared product images.</div> : assetStatus === "loading" ? <div className="asset-empty">Loading your image library…</div> : assetStatus === "error" && !assets.length ? <div className="asset-empty asset-empty--error">The shared image library is unavailable. Check the API and PostgreSQL connection.</div> : filteredAssets.length ? <div className="asset-grid">{filteredAssets.map((asset) => <article className="asset-card" key={asset.id}><div className="asset-card__image"><Image src={new URL(asset.url, apiOrigin).href} alt={`${asset.product} product photo`} width={480} height={360} unoptimized loading="lazy" /><button type="button" aria-label={`Remove ${asset.name}`} onClick={() => void deleteAsset(asset.id)}>×</button></div><div className="asset-card__details"><strong title={asset.name}>{asset.name}</strong><span>{asset.product}</span><small>{asset.category} · {new Date(asset.createdAt).toLocaleDateString()}</small></div></article>)}</div> : <div className="asset-empty">{assetFilter === "All" ? "The shared image library is empty. Choose images above to add storefront product photos." : `No ${assetFilter.toLowerCase()} images yet.`}</div>}
+            <p className="asset-storage-note">Uploaded files are stored by the backend and appear on the matching storefront product.</p>
           </section>
 
           <section className="panel lower-panel" id="orders"><div className="panel-heading"><div><h2>Recent orders</h2><p>Preview records only · order API not connected</p></div><span className="report-sample-badge">Sample data</span></div><div className="order-list"><div><span><strong>#SH-2084</strong><small>Alex Morgan · 2 items</small></span><span>Today · $296.00</span><b>Unfulfilled</b></div><div><span><strong>#SH-2083</strong><small>Sam Kim · 1 item</small></span><span>Today · $172.00</span><b>Processing</b></div><div><span><strong>#SH-2082</strong><small>Taylor Brooks · 1 item</small></span><span>Yesterday · $148.00</span><b>Shipped</b></div></div></section>

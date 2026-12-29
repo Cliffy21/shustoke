@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Superseded for the active API implementation by [ADR 0002](0002-fastapi-backend.md). This remains historical context for the original NestJS decision.
 
 ## Context
 

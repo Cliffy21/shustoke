@@ -7,4 +7,23 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Product {
+  id         String   @id
+  name       String
+  sku        String   @unique
+  category   String
+  priceCents Int
+  stock      Int
+  active     Boolean  @default(true)
+  badge      String
+  color      String
+  mark       String
+  inStock    Boolean
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([active])
+  @@index([category])
+}
+
 // Domain models are intentionally deferred until Phase 2.

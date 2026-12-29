@@ -1,9 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Image from "next/image";
 import type { CatalogProduct } from "@sneaker-platform/types";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+const apiOrigin = new URL(apiUrl, typeof window === "undefined" ? "http://localhost:3000" : window.location.origin).origin;
+const productImages = [
+  "https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=1000&q=85",
+  "https://images.unsplash.com/photo-1600185365483-26d7a4cc7519?auto=format&fit=crop&w=1000&q=85",
+  "https://images.unsplash.com/photo-1552346154-21d32810aba3?auto=format&fit=crop&w=1000&q=85",
+] as const;
+const heroImage = "https://images.unsplash.com/photo-1495555961986-6d4c1ecb7be3?auto=format&fit=crop&w=1800&q=90";
 
 function formatPrice(priceCents: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(priceCents / 100);
@@ -17,23 +25,21 @@ function ArrowIcon() {
   );
 }
 
-function SneakerArtwork({ color, mark }: { color: string; mark: string }) {
-  return (
-    <div className={`product-art product-art--${color}`} aria-hidden="true">
-      <span className="product-art__orbit" />
-      <span className="product-art__number">{mark}</span>
-      <svg className="product-art__shoe" viewBox="0 0 420 250" fill="none">
-        <ellipse cx="214" cy="208" rx="164" ry="15" fill="#182019" fillOpacity=".12" />
-        <path d="M67 158c21-3 47-18 65-42l26-35c8-11 20-16 33-14l39 7c17 3 30 14 39 29l27 45c7 12 20 20 33 23l24 5c12 3 20 14 18 26-2 12-12 20-24 20H90c-24 0-40-18-37-39 1-13 6-22 14-25Z" fill="url(#shoeUpper)" />
-        <path d="m155 111 53 24 61 5 24 30c-28 1-56-1-83-8l-72-19 17-32Z" fill="url(#shoePanel)" />
-        <path d="m163 107 53 28m-42-43 53 28m-42-43 53 28" stroke="url(#laces)" strokeWidth="7" strokeLinecap="round" />
-        <path d="M62 175c43 12 79 21 117 25 57 7 110 6 169 4 14 0 25 8 26 19 1 11-8 20-21 20H88c-21 0-36-14-36-33 0-14 3-27 10-35Z" fill="url(#sole)" />
-        <path d="M76 190c56 16 117 24 184 24 31 0 64-1 94-4" stroke="#fff" strokeOpacity=".72" strokeWidth="4" strokeLinecap="round" />
-        <path d="M116 154c17 9 35 14 53 17m124-61 24 41" stroke="#fff" strokeOpacity=".68" strokeWidth="5" strokeLinecap="round" />
-        <path d="m207 128 47 7-25 34-48-14 26-27Z" fill="#fff" fillOpacity=".23" />
-      </svg>
-    </div>
-  );
+function parseCatalogPayload(payload: unknown): CatalogProduct[] {
+  if (!Array.isArray(payload)) throw new Error("Invalid catalog response");
+  return payload.map((entry) => {
+    if (!entry || typeof entry !== "object") throw new Error("Invalid catalog response");
+    const product = entry as Partial<CatalogProduct>;
+    if (
+      typeof product.id !== "string" || !/^[a-z0-9-]{1,80}$/.test(product.id) ||
+      typeof product.name !== "string" || typeof product.category !== "string" ||
+      typeof product.priceCents !== "number" || !Number.isSafeInteger(product.priceCents) || product.priceCents < 1 ||
+      typeof product.badge !== "string" || typeof product.color !== "string" || typeof product.mark !== "string" ||
+      typeof product.inStock !== "boolean" ||
+      (product.imageUrl !== undefined && product.imageUrl !== null && (typeof product.imageUrl !== "string" || !product.imageUrl.startsWith("/media/")))
+    ) throw new Error("Invalid catalog response");
+    return product as CatalogProduct;
+  });
 }
 
 export default function StorefrontHome() {
@@ -65,9 +71,10 @@ export default function StorefrontHome() {
     void fetch(`${apiUrl}/products`, { signal: controller.signal, cache: "no-store" })
       .then((response) => {
         if (!response.ok) throw new Error("The product catalog could not be loaded.");
-        return response.json() as Promise<CatalogProduct[]>;
+        return response.json() as Promise<unknown>;
       })
-      .then((products) => {
+      .then((payload) => {
+        const products = parseCatalogPayload(payload);
         setSneakers(products);
         setCatalogStatus("ready");
       })
@@ -156,26 +163,10 @@ export default function StorefrontHome() {
           <a className="button button--dark" href="#collection">Explore the collection <ArrowIcon /></a>
           <div className="hero-note"><span>01 / 03</span><span className="hero-note__line" /><span>Spring in motion</span></div>
         </div>
-        <div className="hero-visual" role="img" aria-label="Sculptural cream and green sneaker against a warm studio backdrop">
+        <div className="hero-visual">
+          <Image src={heroImage} alt="A close-up of a sneaker in a bright, modern studio" fill sizes="(max-width: 640px) 93vw, 55vw" preload className="hero-visual__photo" />
           <div className="hero-visual__sun" />
           <div className="hero-visual__label">SHUSTO / EVERYDAY<br />ISSUE NO. 04</div>
-          <div className="hero-shoe-wrap">
-            <span className="hero-shoe-shadow" />
-            <svg className="hero-shoe" viewBox="0 0 620 370" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="heroUpper" x1="160" y1="70" x2="480" y2="320" gradientUnits="userSpaceOnUse"><stop stopColor="#f3eddf"/><stop offset="1" stopColor="#cfc6b2"/></linearGradient>
-                <linearGradient id="heroPanel" x1="230" y1="110" x2="330" y2="220" gradientUnits="userSpaceOnUse"><stop stopColor="#a5ae91"/><stop offset="1" stopColor="#65735b"/></linearGradient>
-                <linearGradient id="heroSole" x1="160" y1="250" x2="470" y2="310" gradientUnits="userSpaceOnUse"><stop stopColor="#fffdf5"/><stop offset="1" stopColor="#e5dece"/></linearGradient>
-              </defs>
-              <ellipse cx="322" cy="302" rx="221" ry="23" fill="#766d5c" fillOpacity=".15"/>
-              <path d="M94 224c27-3 62-27 86-59l35-48c11-15 28-22 46-19l53 9c23 4 41 19 54 40l37 61c10 17 27 28 45 32l33 7c17 4 28 19 25 36-3 16-17 27-34 27H126c-32 0-54-24-50-53 2-18 8-31 18-33Z" fill="url(#heroUpper)"/>
-              <path d="m218 159 73 32 84 7 34 41c-39 1-77-2-114-12l-99-26 22-42Z" fill="url(#heroPanel)"/>
-              <path d="m229 153 74 39m-59-60 74 39m-59-60 74 39" stroke="#e9e3d6" strokeWidth="9" strokeLinecap="round"/>
-              <path d="M87 247c59 16 108 29 161 35 79 10 153 8 235 5 19 0 34 11 36 26 1 15-11 27-29 27H122c-29 0-50-19-50-45 0-19 4-37 15-48Z" fill="url(#heroSole)"/>
-              <path d="M107 268c78 22 163 33 255 33 43 0 89-2 131-6" stroke="#fff" strokeOpacity=".8" strokeWidth="6" strokeLinecap="round"/>
-              <path d="M163 218c24 12 49 19 74 23m171-145 34 58" stroke="#fff" strokeOpacity=".65" strokeWidth="7" strokeLinecap="round"/>
-            </svg>
-          </div>
           <div className="hero-visual__caption"><span>FORM FOLLOWS FEELING</span><span>01 — CLOUDRUNNER</span></div>
         </div>
       </section>
@@ -186,11 +177,14 @@ export default function StorefrontHome() {
           {catalogStatus === "loading" && <p role="status">Loading the latest collection…</p>}
           {catalogStatus === "error" && <p role="alert">The live catalog is unavailable. Check that the API is running, then <button type="button" onClick={() => window.location.reload()}>try again</button>.</p>}
           {catalogStatus === "ready" && sneakers.length === 0 && <p>No products are available right now.</p>}
-          {sneakers.map((sneaker) => (
+          {sneakers.map((sneaker, index) => (
             <article className="product-card" key={sneaker.id}>
               <div className="product-card__image">
                 <span className="product-badge">{sneaker.badge}</span>
-                <SneakerArtwork color={sneaker.color} mark={sneaker.mark} />
+                <div className={`product-art product-art--${sneaker.color}`}>
+                  <Image src={sneaker.imageUrl ? new URL(sneaker.imageUrl, apiOrigin).href : productImages[index % productImages.length]} alt={`${sneaker.name} sneaker`} fill sizes="(max-width: 640px) 86vw, (max-width: 900px) 29vw, 25vw" unoptimized={Boolean(sneaker.imageUrl)} className="product-art__photo" />
+                  <span className="product-art__number" aria-hidden="true">{sneaker.mark}</span>
+                </div>
                 <button className={`product-add ${recentlyAdded === sneaker.id ? "product-add--added" : ""}`} type="button" disabled={!sneaker.inStock} aria-label={sneaker.inStock ? `Add ${sneaker.name} to bag` : `${sneaker.name} is sold out`} onClick={() => addToBag(sneaker)}><span aria-hidden="true">{recentlyAdded === sneaker.id ? "✓" : "+"}</span><span>{!sneaker.inStock ? "Sold out" : recentlyAdded === sneaker.id ? "Added" : "Add to bag"}</span></button>
               </div>
               <div className="product-info"><div><h3>{sneaker.name}</h3><p>{sneaker.category}</p></div><span className="product-price">{formatPrice(sneaker.priceCents)}</span></div>
